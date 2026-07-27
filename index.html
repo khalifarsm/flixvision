@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FlixVision</title>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0f0f0f;color:#e0e0e0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}
+.header{background:#1a1a2e;padding:12px 24px;display:flex;align-items:center;gap:16px;position:sticky;top:0;z-index:100}
+.header h1{color:#e94560;font-size:20px;cursor:pointer}
+.search-box{flex:1;max-width:400px;position:relative}
+.search-box input{width:100%;padding:8px 12px;border-radius:6px;border:1px solid #333;background:#16213e;color:#fff;font-size:14px}
+.search-box input:focus{outline:none;border-color:#e94560}
+nav{display:flex;gap:8px}
+nav button{background:none;border:none;color:#aaa;cursor:pointer;padding:6px 12px;border-radius:4px;font-size:13px}
+nav button:hover,nav button.active{color:#fff;background:#e94560}
+main{padding:24px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:16px}
+.card{background:#1a1a2e;border-radius:8px;overflow:hidden;cursor:pointer;transition:transform .2s}
+.card:hover{transform:scale(1.03)}
+.card img{width:100%;aspect-ratio:2/3;object-fit:cover;background:#222}
+.card .info{padding:8px}
+.card .info h3{font-size:13px;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .info p{font-size:11px;color:#888;margin-top:2px}
+.detail{display:none;max-width:900px;margin:0 auto}
+.detail.show{display:block}
+.detail .hero{display:flex;gap:24px;margin-bottom:24px}
+.detail .hero img{width:200px;border-radius:8px;object-fit:cover;aspect-ratio:2/3}
+.detail .hero .meta{flex:1}
+.detail .hero h2{font-size:24px;color:#fff;margin-bottom:8px}
+.detail .hero p{color:#bbb;line-height:1.6;font-size:14px;margin-bottom:8px}
+.detail .hero .rating{color:#e94560;font-weight:bold}
+.back{color:#e94560;cursor:pointer;margin-bottom:16px;display:inline-block;font-size:14px}
+.back:hover{text-decoration:underline}
+.player{background:#000;border-radius:8px;overflow:hidden;margin:16px 0;position:relative}
+.player video{width:100%;max-height:500px}
+.player .loading{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#e94560;font-size:14px}
+.stream-url{background:#16213e;padding:8px 12px;border-radius:4px;font-family:monospace;font-size:11px;color:#4ecdc4;word-break:break-all;margin:8px 0;display:none}
+.stream-url.show{display:block}
+.sources{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.sources button{padding:8px 16px;border-radius:6px;border:none;cursor:pointer;font-size:13px;background:#e94560;color:#fff}
+.sources button:hover{opacity:.85}
+.sources button.extracting{opacity:.5;cursor:wait}
+.episodes{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin-top:16px}
+.ep-card{background:#1a1a2e;border-radius:6px;padding:12px;cursor:pointer;border:2px solid transparent}
+.ep-card:hover{border-color:#e94560}
+.ep-card h4{color:#fff;font-size:13px;margin-bottom:4px}
+.ep-card p{color:#888;font-size:11px}
+.season-tabs{display:flex;gap:6px;margin-top:16px;flex-wrap:wrap}
+.season-tabs button{padding:6px 14px;border-radius:4px;border:1px solid #333;background:none;color:#aaa;cursor:pointer;font-size:12px}
+.season-tabs button.active,.season-tabs button:hover{background:#e94560;border-color:#e94560;color:#fff}
+.spinner{width:24px;height:24px;border:3px solid #333;border-top-color:#e94560;border-radius:50%;animation:spin .8s linear infinite;margin:0 auto}
+@keyframes spin{to{transform:rotate(360deg)}}
+.status-bar{position:fixed;bottom:0;left:0;right:0;background:#1a1a2e;padding:8px 24px;font-size:11px;color:#666;display:flex;justify-content:space-between;z-index:100}
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1 onclick="goHome()">FlixVision</h1>
+  <div class="search-box">
+    <input id="searchInput" placeholder="Search movies & TV..." oninput="debounceSearch()">
+  </div>
+  <nav>
+    <button onclick="loadTrending()" class="active" id="nav-trending">Trending</button>
+    <button onclick="loadPopular('movie')" id="nav-movies">Movies</button>
+    <button onclick="loadPopular('tv')" id="nav-tv">TV Shows</button>
+  </nav>
+</div>
+
+<main>
+  <div id="browse">
+    <div id="grid" class="grid"></div>
+    <div id="load-more" style="text-align:center;padding:20px;display:none">
+      <div class="spinner"></div>
+    </div>
+  </div>
+  <div id="detail" class="detail">
+    <span class="back" onclick="goBack()">← Back</span>
+    <div class="hero">
+      <img id="d-poster">
+      <div class="meta">
+        <h2 id="d-title"></h2>
+        <p id="d-info"></p>
+        <p id="d-overview"></p>
+      </div>
+    </div>
+    <div class="sources" id="d-sources"></div>
+    <div class="stream-url" id="d-stream-url"></div>
+    <div id="d-seasons"></div>
+    <div id="d-episodes"></div>
+  </div>
+  <div id="player-section">
+    <div class="player" id="d-player">
+      <video id="video" controls></video>
+      <div class="loading" id="player-loading" style="display:none">
+        <div class="spinner"></div>
+      </div>
+    </div>
+  </div>
+</main>
+
+<div class="status-bar">
+  <span id="status-left">Ready</span>
+  <span id="status-right"></span>
+</div>
+
+<script>
+const posterBase = 'https://image.tmdb.org/t/p/w500';
+let currentMedia = null;
+let searchTimer = null;
+let hls = null;
+let history = [];
+let allItems = [];
+let currentPage = 1;
+let totalPages = 10;
+let loadingMore = false;
+let currentLoadFn = null;
+
+function setStatus(msg, side) {
+  const el = document.getElementById(side === 'right' ? 'status-right' : 'status-left');
+  if (el) el.textContent = msg;
+}
+
+function showGrid() {
+  document.getElementById('browse').style.display = 'block';
+  document.getElementById('detail').style.display = 'none';
+  document.getElementById('player-section').style.display = 'none';
+  if (hls) { hls.destroy(); hls = null; }
+}
+
+function showDetail() {
+  document.getElementById('browse').style.display = 'none';
+  document.getElementById('detail').style.display = 'block';
+  document.getElementById('player-section').style.display = 'block';
+  currentLoadFn = null;
+}
+
+function goBack() {
+  if (history.length > 1) { history.pop(); history[history.length - 1](); }
+  else goHome();
+}
+
+function goHome() {
+  history = [() => loadTrending()];
+  showGrid();
+  loadTrending();
+}
+
+async function api(path) {
+  const r = await fetch(path);
+  return r.json();
+}
+
+function debounceSearch() {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    const q = document.getElementById('searchInput').value.trim();
+    if (q.length > 1) doSearch(q);
+  }, 400);
+}
+
+async function doSearch(q) {
+  setActiveNav(null);
+  setStatus('Searching...');
+  currentLoadFn = (p) => api(`/api/search?q=${encodeURIComponent(q)}&page=${p}`);
+  currentPage = 1;
+  const data = await currentLoadFn(1);
+  totalPages = data.total_pages || 1;
+  renderGrid((data.results || []).filter(x => (x.media_type === 'movie' || x.media_type === 'tv') && x.poster_path));
+  document.getElementById('load-more').style.display = 'none';
+  setStatus(`${data.total_results || 0} results`);
+}
+
+async function loadTrending() {
+  setActiveNav('nav-trending');
+  history = [loadTrending];
+  showGrid();
+  setStatus('Loading...');
+  currentLoadFn = (p) => api(`/api/trending?page=${p}`);
+  currentPage = 1;
+  const data = await currentLoadFn(1);
+  totalPages = data.total_pages || 10;
+  renderGrid((data.results || []).filter(x => x.poster_path));
+  document.getElementById('load-more').style.display = 'none';
+  setStatus('Trending');
+}
+
+async function loadPopular(type) {
+  setActiveNav(type === 'tv' ? 'nav-tv' : 'nav-movies');
+  history = [() => loadPopular(type)];
+  showGrid();
+  setStatus('Loading...');
+  currentLoadFn = (p) => api(`/api/list?type=${type}&page=${p}`);
+  currentPage = 1;
+  const data = await currentLoadFn(1);
+  totalPages = data.total_pages || 10;
+  renderGrid((data.results || []).filter(x => x.poster_path));
+  document.getElementById('load-more').style.display = 'none';
+  setStatus(type === 'tv' ? 'TV Shows' : 'Movies');
+}
+
+function setActiveNav(id) {
+  document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
+  if (id) document.getElementById(id)?.classList.add('active');
+}
+
+function renderGrid(items, append) {
+  if (!append) {
+    allItems = items;
+  } else {
+    allItems = allItems.concat(items);
+  }
+  const grid = document.getElementById('grid');
+  const filtered = allItems.filter(x => x.poster_path);
+  grid.innerHTML = filtered.map(m => `
+    <div class="card" onclick="openDetail(${m.id},'${m.media_type || 'movie'}')">
+      <img src="${posterBase}${m.poster_path}" loading="lazy" alt="">
+      <div class="info">
+        <h3>${(m.title || m.name || '').replace(/</g,'&lt;')}</h3>
+        <p>${(m.release_date || m.first_air_date || '').substring(0,4)}</p>
+      </div>
+    </div>
+  `).join('');
+}
+
+window.addEventListener('scroll', () => {
+  if (loadingMore || !currentLoadFn || currentPage >= totalPages) return;
+  if ((window.innerHeight + window.scrollY) >= document.body.offsetHeight - 500) {
+    loadMore();
+  }
+});
+
+async function loadMore() {
+  if (loadingMore || currentPage >= totalPages) return;
+  loadingMore = true;
+  document.getElementById('load-more').style.display = 'block';
+  currentPage++;
+  try {
+    const data = await currentLoadFn(currentPage);
+    const items = (data.results || []).filter(x => x.poster_path);
+    renderGrid(items, true);
+    totalPages = data.total_pages || 10;
+  } catch (e) {}
+  loadingMore = false;
+  if (currentPage >= totalPages) {
+    document.getElementById('load-more').style.display = 'none';
+  }
+}
+
+async function openDetail(id, type) {
+  history.push(() => openDetail(id, type));
+  showDetail();
+  setStatus('Loading details...');
+  document.getElementById('d-sources').innerHTML = '';
+  document.getElementById('d-stream-url').classList.remove('show');
+  document.getElementById('d-seasons').innerHTML = '';
+  document.getElementById('d-episodes').innerHTML = '';
+
+  const data = await api(`/api/details?id=${id}&type=${type}`);
+  currentMedia = { ...data, media_type: type };
+
+  document.getElementById('d-poster').src = posterBase + data.poster_path;
+  document.getElementById('d-title').textContent = data.title || data.name;
+  const year = (data.release_date || data.first_air_date || '').substring(0, 4);
+  const rating = data.vote_average ? `★ ${data.vote_average.toFixed(1)}` : '';
+  const runtime = data.runtime ? `${data.runtime} min` : '';
+  const seasons = type === 'tv' && data.number_of_seasons ? `${data.number_of_seasons} season${data.number_of_seasons>1?'s':''}` : '';
+  document.getElementById('d-info').innerHTML = [year, runtime, seasons, rating].filter(Boolean).join(' · ');
+  document.getElementById('d-overview').textContent = data.overview || '';
+
+  // Source buttons
+  const imdb = data.imdb_id || data.external_ids?.imdb_id || '';
+  const sourcesDiv = document.getElementById('d-sources');
+  sourcesDiv.innerHTML = `<button onclick="extractAndPlay('${imdb}','${type}')" style="background:#4ecdc4">▶ Play (Direct Stream)</button>`;
+
+  // Seasons/Tv
+  if (type === 'tv' && data.seasons) {
+    const tabsHtml = data.seasons
+      .filter(s => s.season_number > 0)
+      .map(s => `<button onclick="loadSeason(${id},${s.season_number})" class="${s.season_number===1?'active':''}">S${s.season_number}</button>`)
+      .join('');
+    document.getElementById('d-seasons').innerHTML = `<h3 style="color:#fff;margin-bottom:8px">Seasons</h3><div class="season-tabs">${tabsHtml}</div>`;
+    loadSeason(id, 1);
+  }
+
+  // Player section
+  document.getElementById('player-section').style.display = 'block';
+
+  setStatus(data.title || data.name);
+}
+
+async function loadSeason(showId, seasonNum) {
+  document.querySelectorAll('.season-tabs button').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('.season-tabs button').forEach(b => { if (b.textContent === `S${seasonNum}`) b.classList.add('active'); });
+
+  document.getElementById('d-episodes').innerHTML = '<div class="spinner"></div>';
+  const data = await api(`/api/season?showId=${showId}&season=${seasonNum}`);
+  const episodes = data.episodes || [];
+  document.getElementById('d-episodes').innerHTML = `<h3 style="color:#fff;margin:16px 0 8px">Episodes</h3><div class="episodes">${
+    episodes.map(ep => `
+      <div class="ep-card" onclick="extractAndPlayTv(${currentMedia.external_ids?.imdb_id ? `'${currentMedia.external_ids.imdb_id}'` : `'${currentMedia.id}'`}, ${seasonNum}, ${ep.episode_number})">
+        <h4>E${ep.episode_number} · ${ep.name}</h4>
+        <p>${ep.overview ? ep.overview.substring(0, 100) + '...' : 'No description'}</p>
+      </div>
+    `).join('')
+  }</div>`;
+}
+
+async function extractAndPlay(imdb, type) {
+  if (!imdb) { setStatus('No IMDb ID found'); return; }
+  const btn = document.querySelector('#d-sources button');
+  if (btn) { btn.textContent = 'Extracting...'; btn.disabled = true; }
+
+  setStatus(`Extracting stream for ${currentMedia.title || currentMedia.name}...`);
+  document.getElementById('player-loading').style.display = 'flex';
+
+  try {
+    const data = await api(`/api/extract?imdb=${imdb}&type=${type || 'movie'}`);
+    if (data.error) throw new Error(data.error);
+
+    const streamUrl = data.streamUrl;
+    document.getElementById('d-stream-url').textContent = streamUrl;
+    document.getElementById('d-stream-url').classList.add('show');
+
+    setStatus(`Playing: ${currentMedia.title || currentMedia.name}`);
+    playStream(streamUrl);
+  } catch (e) {
+    setStatus(`Error: ${e.message}`);
+    document.getElementById('player-loading').style.display = 'none';
+    if (btn) { btn.textContent = '▶ Play (Direct Stream)'; btn.disabled = false; }
+  }
+}
+
+function extractAndPlayTv(imdb, season, episode) {
+  if (!imdb) { setStatus('No IMDb ID found'); return; }
+  setStatus(`Extracting S${season}E${episode}...`);
+  document.getElementById('player-loading').style.display = 'flex';
+
+  api(`/api/extract?imdb=${imdb}&type=tv&season=${season}&episode=${episode}`)
+    .then(data => {
+      if (data.error) throw new Error(data.error);
+      document.getElementById('d-stream-url').textContent = data.streamUrl;
+      document.getElementById('d-stream-url').classList.add('show');
+      setStatus(`Playing S${season}E${episode}`);
+      playStream(data.streamUrl);
+    })
+    .catch(e => {
+      setStatus(`Error: ${e.message}`);
+      document.getElementById('player-loading').style.display = 'none';
+    });
+}
+
+function playStream(url) {
+  const video = document.getElementById('video');
+  const loading = document.getElementById('player-loading');
+
+  if (hls) { hls.destroy(); hls = null; }
+
+  if (Hls.isSupported()) {
+    hls = new Hls({ maxBufferLength: 30 });
+    hls.loadSource(url);
+    hls.attachMedia(video);
+    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      video.play();
+      loading.style.display = 'none';
+    });
+    hls.on(Hls.Events.ERROR, (_, data) => {
+      if (data.fatal) {
+        setStatus(`HLS error: ${data.type} - ${data.details}`);
+        loading.style.display = 'none';
+      }
+    });
+  } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+    video.src = url;
+    video.play();
+    loading.style.display = 'none';
+  } else {
+    setStatus('HLS not supported in this browser');
+    loading.style.display = 'none';
+  }
+}
+
+// Init
+goHome();
+</script>
+</body>
+</html>
