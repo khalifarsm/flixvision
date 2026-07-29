@@ -30,6 +30,7 @@ function httpGet(targetUrl, headers = {}, maxRedirects = 5) {
       port: parsed.port || defaultPort,
       path: parsed.pathname + parsed.search,
       method: 'GET',
+      agent: false,
       headers: { 'User-Agent': USER_AGENT, ...headers },
     };
     const req = mod.request(opts, (res) => {
@@ -63,6 +64,7 @@ function httpGetStream(targetUrl, headers = {}) {
       port: parsed.port || defaultPort,
       path: parsed.pathname + parsed.search,
       method: 'GET',
+      agent: false,
       headers: { 'User-Agent': USER_AGENT, ...headers },
     };
     const req = mod.request(opts, (res) => {
@@ -210,6 +212,7 @@ function rewriteM3U8(content, streamId, baseUrl) {
 async function handleRequest(req, res) {
   const parsed = url.parse(req.url, true);
   const pathname = parsed.pathname;
+  console.log(`[REQ] ${req.method} ${pathname}`);
 
   // CORS
   res.setHeader('Access-Control-Allow-Origin', '*');
