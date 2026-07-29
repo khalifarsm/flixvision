@@ -318,8 +318,8 @@ async function extractAndPlay(imdb, type) {
   document.getElementById('player-loading').style.display = 'flex';
 
   try {
-    const data = await api(`/api/extract?imdb=${imdb}&type=${type || 'movie'}`);
-    if (data.error) throw new Error(data.error);
+    const data = await api(`/api/movies/validate?imdb=${imdb}`);
+    if (!data.ok) throw new Error(data.error);
 
     const streamUrl = data.streamUrl;
     document.getElementById('d-stream-url').textContent = streamUrl;
@@ -339,7 +339,7 @@ function extractAndPlayTv(imdb, season, episode) {
   setStatus(`Extracting S${season}E${episode}...`);
   document.getElementById('player-loading').style.display = 'flex';
 
-  api(`/api/extract?imdb=${imdb}&type=tv&season=${season}&episode=${episode}`)
+  api(`/api/movies/stream?imdb=${imdb}&type=tv&season=${season}&episode=${episode}`)
     .then(data => {
       if (data.error) throw new Error(data.error);
       document.getElementById('d-stream-url').textContent = data.streamUrl;

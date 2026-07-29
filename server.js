@@ -87,67 +87,92 @@ async function extractStream(imdbId, type, season, episode) {
   if (type === 'tv' && season && episode) embedPath += `/${season}-${episode}`;
   const embedUrl = `https://vsembed.ru${embedPath}`;
 
+  // Small delay to avoid rate limiting
+  await new Promise(r => setTimeout(r, 2000));
+
   const r1 = await httpGet(embedUrl, { 'Referer': 'https://vsembed.ru' });
-  if (r1.status !== 200) throw new Error(`embed ${r1.status}`);
+  if (r1.status === 429) {
+    await new Promise(r => setTimeout(r, 5000));
+    const retry = await httpGet(embedUrl, { 'Referer': 'https://vsembed.ru' });
+    if (retry.status !== 200) throw new Error(`embed rate limited (429) after retry`);
+    r1.bodyText = retry.bodyText;
+  } else if (r1.status !== 200) {
+    throw new Error(`vsembed.ru returned ${r1.status} for ${imdbId}`);
+  }
 
   const iframeMatch = r1.bodyText.match(/src="\/\/([^"]+\/rcp\/[^"]+)"/);
-  if (!iframeMatch) throw new Error('no rcp iframe');
+  if (!iframeMatch) throw new Error(`no rcp iframe found in vsembed response for ${imdbId}`);
   const rcpUrl = `https://${iframeMatch[1]}`;
 
   const r2 = await httpGet(rcpUrl, { 'Referer': 'https://vsembed.ru/' });
-  if (r2.status !== 200) throw new Error(`rcp ${r2.status}`);
+  if (r2.status !== 200) throw new Error(`cloudnestra rcp returned ${r2.status}`);
   const prorcpMatch = r2.bodyText.match(/src:\s*'\/prorcp\/([^']+)'/);
-  if (!prorcpMatch) throw new Error('no prorcp path');
+  if (!prorcpMatch) throw new Error('no prorcp path in cloudnestra response');
 
   const rcpParsed = new URL(rcpUrl);
   const baseDom = `${rcpParsed.protocol}//${rcpParsed.hostname}`;
   const prorcpUrl = `${baseDom}/prorcp/${prorcpMatch[1]}`;
 
   const r3 = await httpGet(prorcpUrl, { 'Referer': baseDom + '/' });
-  if (r3.status !== 200) throw new Error(`prorcp ${r3.status}`);
-
+  if (r3.status !== 200) throw new Error(`prorcp returned ${r3.status}`);
   const masterUrlsMatch = r3.bodyText.match(/var master_urls\s*=\s*"([^"]+)"/);
-  if (!masterUrlsMatch) throw new Error('no master_urls');
+  if (!masterUrlsMatch) throw new Error('no master_urls in prorcp response');
   const masterUrlsRaw = masterUrlsMatch[1];
 
   const hostMatch = masterUrlsRaw.match(/https?:\/\/([^/]+)\//);
-  if (!hostMatch) throw new Error('no stream host');
+  if (!hostMatch) throw new Error('no stream host in master_urls');
   const streamHost = hostMatch[1];
 
   const tokenUrl = `https://${streamHost}/generate.php`;
   const r4 = await httpGet(tokenUrl, { 'Referer': prorcpUrl });
-  if (r4.status !== 200) throw new Error(`token ${r4.status}`);
+  if (r4.status !== 200) throw new Error(`token endpoint returned ${r4.status}`);
   const token = r4.bodyText.trim();
-  if (!token || token.length < 10) throw new Error('invalid token');
+  if (!token || token.length < 10) throw new Error(`invalid token from ${streamHost}`);
 
   const urls = masterUrlsRaw.split(/\s+or\s+/);
   const masterUrl = urls[0].replace(/__TOKEN__/g, token).replace(/__TOKENPG__/g, token);
 
   const r5 = await httpGet(masterUrl, { 'Referer': baseDom + '/' });
-  if (r5.status !== 200) throw new Error(`stream ${r5.status}`);
-  if (!r5.bodyText.includes('#EXTM3U')) throw new Error('not m3u8');
+  if (r5.status !== 200) throw new Error(`master playlist returned ${r5.status}`);
+  if (!r5.bodyText.includes('#EXTM3U')) throw new Error('master response is not a valid m3u8 playlist');
 
   return {
     masterUrl,
     referer: baseDom + '/',
     streamHost,
     extractedAt: Date.now(),
-    expiresAt: Date.now() + 3.5 * 60 * 60 * 1000, // 3.5 hours (token lasts 4h)
+    expiresAt: Date.now() + 3.5 * 60 * 60 * 1000,
   };
 }
 
+// Cache extraction failures so we don't hammer upstream for known-broken movies
+const failureCache = new Map();
+
 async function getOrExtractStream(imdbId, type, season, episode) {
   const cacheKey = `${imdbId}_${type || 'movie'}_${season || ''}_${episode || ''}`;
-  const cached = streamCache.get(cacheKey);
 
+  // Check failure cache first
+  const failed = failureCache.get(cacheKey);
+  if (failed && Date.now() < failed.retryAt) {
+    throw new Error(failed.reason);
+  }
+  failureCache.delete(cacheKey);
+
+  const cached = streamCache.get(cacheKey);
   if (cached && Date.now() < cached.expiresAt) {
     return { ...cached, cacheKey, fromCache: true };
   }
 
   console.log(`[EXTRACT] ${cacheKey}`);
-  const result = await extractStream(imdbId, type, season, episode);
-  streamCache.set(cacheKey, { ...result, cacheKey });
-  return { ...result, cacheKey, fromCache: false };
+  try {
+    const result = await extractStream(imdbId, type, season, episode);
+    streamCache.set(cacheKey, { ...result, cacheKey });
+    return { ...result, cacheKey, fromCache: false };
+  } catch (e) {
+    // Cache failure for 5 minutes
+    failureCache.set(cacheKey, { reason: e.message, retryAt: Date.now() + 5 * 60 * 1000 });
+    throw e;
+  }
 }
 
 // ─── M3U8 proxy: rewrite URLs to route through backend ───
@@ -454,6 +479,25 @@ async function handleRequest(req, res) {
     return;
   }
 
+  // ─── Validate stream for direct playback ───
+  if (pathname === '/api/movies/validate') {
+    try {
+      const { imdb } = parsed.query;
+      if (!imdb) { res.writeHead(400); res.end(JSON.stringify({ error: 'Missing imdb' })); return; }
+      const result = await getOrExtractStream(imdb, 'movie');
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({
+        ok: true,
+        streamUrl: `/api/stream/${result.cacheKey}/master.m3u8`,
+        expiresAt: result.expiresAt,
+      }));
+    } catch (e) {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: false, error: e.message }));
+    }
+    return;
+  }
+
   // ─── On-demand stream via TMDB ID ───
   if (pathname === '/api/movies/play') {
     try {
@@ -478,16 +522,18 @@ async function handleRequest(req, res) {
   // ─── On-demand stream via IMDB ID (for catalog directSource) ───
   if (pathname === '/api/movies/stream') {
     try {
-      const imdb = parsed.query.imdb;
+      const { imdb, type, season, episode } = parsed.query;
       if (!imdb) { res.writeHead(400); res.end(JSON.stringify({ error: 'Missing imdb' })); return; }
-      const result = await getOrExtractStream(imdb, 'movie');
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      const mediaType = type || 'movie';
+      const result = await getOrExtractStream(imdb, mediaType, season || undefined, episode || undefined);
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
       res.end(JSON.stringify({
         streamUrl: `/api/stream/${result.cacheKey}/master.m3u8`,
         expiresAt: result.expiresAt,
       }));
     } catch (e) {
-      res.writeHead(500); res.end(JSON.stringify({ error: e.message }));
+      res.writeHead(500, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ error: e.message }));
     }
     return;
   }
